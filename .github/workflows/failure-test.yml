@@ -1,0 +1,65 @@
+
+name: Deployment Failure Test
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  simulated-staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Start staging deployment
+        run: echo "Starting simulated staging deployment"
+
+      - name: Simulate staging failure
+        run: |
+          echo "Staging deployment encountered an error"
+          exit 1
+
+      - name: Confirm staging success
+        if: success()
+        run: echo "Staging deployment successful"
+
+      - name: Report staging failure
+        if: failure()
+        run: echo "ALERT - Staging deployment failed"
+
+      - name: Perform staging cleanup
+        if: always()
+        run: echo "Performing staging cleanup"
+
+  simulated-production:
+    needs: simulated-staging
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Deploy to simulated production
+        run: echo "Deploying to simulated production"
+
+  failure-report:
+    needs: [simulated-staging, simulated-production]
+    if: failure()
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Report pipeline failure
+        run: |
+          echo "ALERT - Deployment pipeline failed"
+          echo "Production deployment was not authorised"
+          date -u
+
+  final-summary:
+    needs: [simulated-staging, simulated-production, failure-report]
+    if: always()
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Generate final deployment summary
+        run: |
+          echo "Staging result: ${{ needs.simulated-staging.result }}"
+          echo "Production result: ${{ needs.simulated-production.result }}"
+          echo "Failure report result: ${{ needs.failure-report.result }}"

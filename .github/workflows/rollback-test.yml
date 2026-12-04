@@ -1,0 +1,94 @@
+
+name: Deployment Rollback Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      simulate_failure:
+        description: "Simulate an unhealthy deployment"
+        required: true
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  simulated-deployment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Initialise stable application
+        run: |
+          mkdir -p deployment
+          echo "v1.0.0" > deployment/current-version.txt
+          echo "Current stable version:"
+          cat deployment/current-version.txt
+
+      - name: Save last known good version
+        run: |
+          cp deployment/current-version.txt \
+             deployment/previous-version.txt
+          echo "Last known good version saved"
+
+      - name: Deploy new application version
+        run: |
+          echo "v2.0.0" > deployment/current-version.txt
+          echo "New version deployed:"
+          cat deployment/current-version.txt
+
+      - name: Perform post-deployment health check
+        id: health-check
+        env:
+          SIMULATE_FAILURE: ${{ inputs.simulate_failure }}
+        run: |
+          echo "Checking application health..."
+
+          if [ "$SIMULATE_FAILURE" = "true" ]; then
+            echo "ERROR - Application is unhealthy"
+            exit 1
+          fi
+
+          echo "Application is healthy"
+
+      - name: Perform automated rollback
+        id: rollback
+        if: failure() && steps.health-check.outcome == 'failure'
+        run: |
+          echo "ALERT - Initiating automated rollback"
+
+          cp deployment/previous-version.txt \
+             deployment/current-version.txt
+
+          echo "Previous version restored:"
+          cat deployment/current-version.txt
+
+      - name: Verify rollback recovery
+        id: recovery
+        if: failure() && steps.rollback.outcome == 'success'
+        run: |
+          CURRENT_VERSION=$(cat deployment/current-version.txt)
+          PREVIOUS_VERSION=$(cat deployment/previous-version.txt)
+
+          if [ "$CURRENT_VERSION" = "$PREVIOUS_VERSION" ]; then
+            echo "Recovery verification successful"
+            echo "Restored version: $CURRENT_VERSION"
+          else
+            echo "CRITICAL - Rollback verification failed"
+            exit 1
+          fi
+
+      - name: Generate final deployment summary
+        if: always()
+        run: |
+          echo "===== DEPLOYMENT SUMMARY ====="
+          echo "Health check: ${{ steps.health-check.outcome }}"
+          echo "Rollback: ${{ steps.rollback.outcome }}"
+          echo "Recovery: ${{ steps.recovery.outcome }}"
+
+          if [ -f deployment/current-version.txt ]; then
+            echo "Final application version:"
+            cat deployment/current-version.txt
+          fi
+
+          date -u

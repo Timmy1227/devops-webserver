@@ -103,14 +103,88 @@ jobs:
 
 
     steps:
+
+      - name: Initialise stable application
+        run: |
+          mkdir -p deployment
+          echo "v1.0.0" > deployment/current-version.txt
+          echo "Current stable application version:"
+          cat deployment/current-version.txt
+
+      - name: Save last known good version
+        run: |
+          cp deployment/current-version.txt \
+            deployment/previous-version.txt
+
+          echo "Last known good version saved"
+
+
       - name: Deploy to production
+        id: production-deployment
         run: |
           echo "Starting production deployment..."
           echo "Staging checks completed successfully."
           echo "Deploying DevOps webserver to production..."
-          echo "Production deployment completed!"
-          echo "Testing the one-minute production wait timer."
-          echo "Current deployment environment: $APP_ENV"
+
+          echo "v2.0.0" > deployment/current-version.txt
+
+          echo "New application version deployed:"
+          cat deployment/current-version.txt
+
+
+      - name: Perform production health check
+        id: health-check
+        run: |
+          echo "Checking production application health..."
+
+          CURRENT_VERSION=$(cat deployment/current-version.txt)
+
+          if [ "$CURRENT_VERSION" = "v2.0.0" ]; then
+            echo "Production application is healthy"
+          else
+            echo "ERROR - Production health check failed"
+            exit 1
+          fi
+
+
+      - name: Perform automated production rollback
+        id: rollback
+        if: failure() && steps.health-check.outcome == 'failure'
+        run: |
+          echo "ALERT - Initiating production rollback"
+
+          cp deployment/previous-version.txt \
+            deployment/current-version.txt
+
+          echo "Previous application version restored:"
+          cat deployment/current-version.txt
+
+
+      - name: Verify production rollback recovery
+        id: recovery
+        if: failure() && steps.rollback.outcome == 'success'
+        run: |
+          CURRENT_VERSION=$(cat deployment/current-version.txt)
+          PREVIOUS_VERSION=$(cat deployment/previous-version.txt)
+
+          if [ "$CURRENT_VERSION" = "$PREVIOUS_VERSION" ]; then
+            echo "Production recovery verification successful"
+            echo "Restored version: $CURRENT_VERSION"
+          else
+            echo "CRITICAL - Production recovery failed"
+            exit 1
+          fi
+
+
+      - name: Report unsuccessful production recovery
+        if: failure() && steps.health-check.outcome == 'failure' && steps.recovery.outcome != 'success'
+        run: |
+          echo "::error::Production recovery was not successful"
+          echo "CRITICAL - Manual intervention required"
+          date -u
+
+
+
       - name: Verify staging secret isolation
         env:
           STAGING_SECRET: ${{ secrets.DEMO_DEPLOY_TOKEN }}
@@ -121,3 +195,21 @@ jobs:
             echo "FAIL: Staging secret is accessible in production."
             exit 1
           fi
+
+
+      - name: Generate production deployment summary
+        if: always()
+        run: |
+          echo "===== PRODUCTION DEPLOYMENT SUMMARY ====="
+
+          echo "Deployment: ${{ steps.production-deployment.outcome }}"
+          echo "Health check: ${{ steps.health-check.outcome }}"
+          echo "Rollback: ${{ steps.rollback.outcome }}"
+          echo "Recovery: ${{ steps.recovery.outcome }}"
+
+          if [ -f deployment/current-version.txt ]; then
+            echo "Final application version:"
+            cat deployment/current-version.txt
+          fi
+
+          date -u

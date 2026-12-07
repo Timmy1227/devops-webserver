@@ -104,7 +104,7 @@ jobs:
 
     steps:
 
-        name: Initialise stable application
+      - name: Initialise stable application
         run: |
           mkdir -p deployment
           echo "v1.0.0" > deployment/current-version.txt

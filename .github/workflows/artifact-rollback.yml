@@ -1,0 +1,165 @@
+
+name: Deployment Artifact and Rollback Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      simulate_failure:
+        description: "Simulate an unhealthy deployment"
+        required: true
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  build-artifacts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Create versioned applications
+        run: |
+          mkdir -p app-v1 app-v2 releases
+
+          echo "<h1>DevOps Webserver v1.0.0</h1>" > app-v1/index.html
+          echo "v1.0.0" > app-v1/version.txt
+
+          echo "<h1>DevOps Webserver v2.0.0</h1>" > app-v2/index.html
+          echo "v2.0.0" > app-v2/version.txt
+
+      - name: Package deployment artifacts
+        run: |
+          tar -czf releases/webserver-v1.0.0.tar.gz -C app-v1 .
+          tar -czf releases/webserver-v2.0.0.tar.gz -C app-v2 .
+
+      - name: Generate and verify checksums
+        working-directory: releases
+        run: |
+          sha256sum webserver-v1.0.0.tar.gz > webserver-v1.0.0.tar.gz.sha256
+          sha256sum webserver-v2.0.0.tar.gz > webserver-v2.0.0.tar.gz.sha256
+
+          sha256sum -c webserver-v1.0.0.tar.gz.sha256
+          sha256sum -c webserver-v2.0.0.tar.gz.sha256
+
+      - name: Upload deployment artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: webserver-releases
+          path: releases/
+          retention-days: 14
+          if-no-files-found: error
+
+  deploy-artifacts:
+    needs: build-artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Download deployment artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: webserver-releases
+          path: releases
+
+      - name: Verify downloaded artifacts
+        working-directory: releases
+        run: |
+          sha256sum -c webserver-v1.0.0.tar.gz.sha256
+          sha256sum -c webserver-v2.0.0.tar.gz.sha256
+
+      - name: Initialise stable application
+        run: |
+          mkdir -p deployment/v1.0.0
+
+          tar -xzf releases/webserver-v1.0.0.tar.gz \
+            -C deployment/v1.0.0
+
+          ln -s v1.0.0 deployment/current
+
+          echo "Current stable version:"
+          cat deployment/current/version.txt
+
+      - name: Deploy new application artifact
+        id: deployment
+        run: |
+          mkdir -p deployment/v2.0.0
+
+          tar -xzf releases/webserver-v2.0.0.tar.gz \
+            -C deployment/v2.0.0
+
+          ln -sfn v2.0.0 deployment/current
+
+          echo "New application version:"
+          cat deployment/current/version.txt
+
+      - name: Perform post-deployment health check
+        id: health-check
+        env:
+          SIMULATE_FAILURE: ${{ inputs.simulate_failure }}
+        run: |
+          echo "Checking application health..."
+
+          if [ "$SIMULATE_FAILURE" = "true" ]; then
+            echo "ERROR - Application is unhealthy"
+            exit 1
+          fi
+
+          test "$(cat deployment/current/version.txt)" = "v2.0.0"
+          test -s deployment/current/index.html
+
+          echo "Application health check successful"
+
+      - name: Perform artifact-based rollback
+        id: rollback
+        if: failure() && steps.health-check.outcome == 'failure'
+        run: |
+          echo "ALERT - Initiating artifact-based rollback"
+
+          (
+            cd releases
+            sha256sum -c webserver-v1.0.0.tar.gz.sha256
+          )
+
+          mkdir -p deployment/recovered-v1.0.0
+
+          tar -xzf releases/webserver-v1.0.0.tar.gz \
+            -C deployment/recovered-v1.0.0
+
+          ln -sfn recovered-v1.0.0 deployment/current
+
+          echo "Previous application artifact restored"
+
+      - name: Verify rollback recovery
+        id: recovery
+        if: failure() && steps.rollback.outcome == 'success'
+        run: |
+          test "$(cat deployment/current/version.txt)" = "v1.0.0"
+
+          grep -Fq "DevOps Webserver v1.0.0" \
+            deployment/current/index.html
+
+          echo "Artifact recovery verification successful"
+          cat deployment/current/version.txt
+
+      - name: Report unsuccessful recovery
+        if: failure() && steps.health-check.outcome == 'failure' && steps.recovery.outcome != 'success'
+        run: |
+          echo "::error::Artifact rollback recovery unsuccessful"
+          echo "CRITICAL - Manual intervention required"
+
+      - name: Generate final deployment summary
+        if: always()
+        run: |
+          echo "===== ARTIFACT DEPLOYMENT SUMMARY ====="
+          echo "Deployment: ${{ steps.deployment.outcome }}"
+          echo "Health check: ${{ steps.health-check.outcome }}"
+          echo "Rollback: ${{ steps.rollback.outcome }}"
+          echo "Recovery: ${{ steps.recovery.outcome }}"
+
+          if [ -f deployment/current/version.txt ]; then
+            echo "Final application version:"
+            cat deployment/current/version.txt
+          fi
+
+          date -u
